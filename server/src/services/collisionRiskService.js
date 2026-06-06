@@ -63,20 +63,33 @@ async function simulateCollision(payload = {}) {
   return analyzePair(objectA, objectB, payload);
 }
 
+// Yields control back to the event loop between batches so Node.js stays
+// responsive during the O(assets × debris) pair analysis.
+async function processBatched(assets, debris, batchSize = 20) {
+  const candidatePairs = [];
+  for (let i = 0; i < assets.length; i += batchSize) {
+    const batch = assets.slice(i, i + batchSize);
+    for (const asset of batch) {
+      const sameRegimeDebris = debris.filter((fragment) => fragment.regime === asset.regime);
+      if (sameRegimeDebris.length === 0) continue;
+      const nearest = sameRegimeDebris
+        .map((fragment) => analyzePair(asset, fragment))
+        .sort((a, b) => b.riskScore - a.riskScore)[0];
+      if (nearest) candidatePairs.push(nearest);
+    }
+    // Yield to event loop after each batch
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  return candidatePairs;
+}
+
 async function getCrowdingAnalysis() {
   const { data: objects } = await getOrbitalObjects({ limit: 1200 });
   const { data: summary } = await getOrbitalSummary();
   const debris = objects.filter((object) => object.type === "debris").slice(0, 80);
   const assets = objects.filter((object) => object.type === "active").slice(0, 120);
-  const candidatePairs = [];
 
-  assets.forEach((asset) => {
-    const nearest = debris
-      .filter((fragment) => fragment.regime === asset.regime)
-      .map((fragment) => analyzePair(asset, fragment))
-      .sort((a, b) => b.riskScore - a.riskScore)[0];
-    if (nearest) candidatePairs.push(nearest);
-  });
+  const candidatePairs = await processBatched(assets, debris);
 
   return {
     data: {
